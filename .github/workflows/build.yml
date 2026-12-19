@@ -57,8 +57,8 @@ jobs:
                   applicationId "com.example.torchclick"
                   minSdk 24
                   targetSdk 34
-                  versionCode 9
-                  versionName "1.8"
+                  versionCode 12
+                  versionName "1.8.1"
               }
           }
 
@@ -381,7 +381,7 @@ jobs:
 
               private static void vibrateOnceMax(View v) {
                   boolean vibrated = false;
-                  final long durationMs = 120L;
+                  final long durationMs = 80L;
                   try {
                       Context ctx = v.getContext();
                       Vibrator vibrator = null;
@@ -407,7 +407,7 @@ jobs:
                                       .build();
                               vibrator.vibrate(effect, attrs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": single vibrate API31+ 120ms max");
+                              XposedBridge.log(TAG + ": single vibrate API31+ 80ms max");
                           } else if (Build.VERSION.SDK_INT >= 26) {
                               VibrationEffect effect;
                               if (vibrator.hasAmplitudeControl()) {
@@ -421,11 +421,11 @@ jobs:
                                       .build();
                               vibrator.vibrate(effect, attrs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": single vibrate API26+ 120ms max");
+                              XposedBridge.log(TAG + ": single vibrate API26+ 80ms max");
                           } else {
                               vibrator.vibrate(durationMs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": single vibrate legacy 120ms");
+                              XposedBridge.log(TAG + ": single vibrate legacy 80ms");
                           }
                       }
                   } catch (Throwable t) {
