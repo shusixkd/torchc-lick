@@ -57,8 +57,8 @@ jobs:
                   applicationId "com.example.torchclick"
                   minSdk 24
                   targetSdk 34
-                  versionCode 2
-                  versionName "1.1"
+                  versionCode 3
+                  versionName "1.2"
               }
           }
 
@@ -95,6 +95,9 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/torchclick/MainHook.java
           package com.example.torchclick;
 
+          import android.content.Context;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
           import android.os.SystemClock;
           import android.view.MotionEvent;
           import android.view.View;
@@ -109,189 +112,233 @@ jobs:
           public class MainHook implements IXposedHookLoadPackage {
 
               private static final String TAG = "TorchClick";
-              private static final ThreadLocal<Boolean> SKIP_TOUCH_HOOK =
-                      new ThreadLocal<Boolean>() {
-                          @Override protected Boolean initialValue() { return false; }
-                      };
+              private static Object flashlightController = null;
+              private static boolean torchState = false;
+              private static final ThreadLocal<Boolean> PATCHING = new ThreadLocal<Boolean>() {
+                  @Override protected Boolean initialValue() { return false; }
+              };
 
               @Override
               public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
                   if (!"com.android.systemui".equals(lpparam.packageName)) return;
 
-                  XposedBridge.log(TAG + ": loaded into SystemUI, process=" + lpparam.processName);
+                  XposedBridge.log(TAG + ": loaded into SystemUI");
 
-                  // 1) 拦截长按监听器
-                  XposedHelpers.findAndHookMethod(
-                          View.class, "setOnLongClickListener",
-                          View.OnLongClickListener.class,
-                          new XC_MethodHook() {
-                              @Override
-                              protected void afterHookedMethod(MethodHookParam param) {
-                                  try {
-                                      View v = (View) param.thisObject;
-                                      if (!isFlashlightView(v)) return;
+                  hookFlashlightController(lpparam);
+                  hookViewListeners();
+                  hookKeyguardBottom(lpparam);
+              }
 
-                                      final View.OnLongClickListener orig =
-                                              (View.OnLongClickListener) param.args[0];
-                                      XposedBridge.log(TAG + ": setOnLongClickListener on "
-                                              + desc(v) + " orig=" + orig);
-                                      if (orig == null) return;
-
-                                      v.setOnClickListener(new View.OnClickListener() {
-                                          @Override
-                                          public void onClick(View view) {
-                                              XposedBridge.log(TAG + ": click -> orig.onLongClick");
-                                              orig.onLongClick(view);
-                                          }
-                                      });
-                                      v.setClickable(true);
-                                  } catch (Throwable t) {
-                                      XposedBridge.log(TAG + ": longClick hook error " + t);
-                                  }
-                              }
-                          });
-
-                  // 2) 拦截触摸监听器（HyperOS 可能用自定义 touch 处理长按/双击）
-                  XposedHelpers.findAndHookMethod(
-                          View.class, "setOnTouchListener",
-                          View.OnTouchListener.class,
-                          new XC_MethodHook() {
-                              @Override
-                              protected void afterHookedMethod(MethodHookParam param) {
-                                  if (SKIP_TOUCH_HOOK.get()) return;
-                                  try {
-                                      View v = (View) param.thisObject;
-                                      if (!isFlashlightView(v)) return;
-
-                                      final View.OnTouchListener orig =
-                                              (View.OnTouchListener) param.args[0];
-                                      if (orig == null) return;
-
-                                      XposedBridge.log(TAG + ": setOnTouchListener on " + desc(v));
-
-                                      SKIP_TOUCH_HOOK.set(true);
-                                      v.setOnTouchListener(new View.OnTouchListener() {
-                                          private long downTime = 0;
-                                          private float downX = 0;
-                                          private float downY = 0;
-
-                                          @Override
-                                          public boolean onTouch(View view, MotionEvent event) {
-                                              int action = event.getActionMasked();
-                                              if (action == MotionEvent.ACTION_DOWN) {
-                                                  downTime = SystemClock.uptimeMillis();
-                                                  downX = event.getX();
-                                                  downY = event.getY();
-                                                  return true;
-                                              }
-                                              if (action == MotionEvent.ACTION_UP) {
-                                                  long dur = SystemClock.uptimeMillis() - downTime;
-                                                  float dx = Math.abs(event.getX() - downX);
-                                                  float dy = Math.abs(event.getY() - downY);
-                                                  if (dur < 600 && dx < 40 && dy < 40) {
-                                                      XposedBridge.log(TAG + ": touch click -> toggle");
-                                                      boolean ok = view.performLongClick();
-                                                      if (!ok && orig != null) {
-                                                          sendLongTouch(view, orig, downX, downY);
-                                                      }
-                                                  }
-                                                  return true;
-                                              }
-                                              return true;
-                                          }
-                                      });
-                                      SKIP_TOUCH_HOOK.set(false);
-                                  } catch (Throwable t) {
-                                      SKIP_TOUCH_HOOK.set(false);
-                                      XposedBridge.log(TAG + ": touch hook error " + t);
-                                  }
-                              }
-                          });
-
-                  // 3) 兜底：锁屏底部区域类
-                  String[] classes = {
-                          "com.android.systemui.statusbar.phone.KeyguardBottomAreaView",
-                          "com.android.systemui.statusbar.phone.MiuiKeyguardBottomAreaView",
-                          "com.android.systemui.keyguard.ui.view.KeyguardQuickAffordanceView"
+              private void hookFlashlightController(XC_LoadPackage.LoadPackageParam lpparam) {
+                  String[] names = {
+                          "com.android.systemui.statusbar.policy.FlashlightControllerImpl",
+                          "com.android.systemui.statusbar.policy.FlashlightController",
+                          "com.android.systemui.statusbar.policy.MiuiFlashlightControllerImpl"
                   };
-                  for (String name : classes) {
+                  for (String name : names) {
                       try {
-                          Class<?> c = XposedHelpers.findClass(name, lpparam.classLoader);
-                          XposedBridge.hookAllMethods(c, "onFinishInflate", new XC_MethodHook() {
+                          Class<?> clazz = XposedHelpers.findClass(name, lpparam.classLoader);
+                          XposedBridge.hookAllConstructors(clazz, new XC_MethodHook() {
                               @Override
                               protected void afterHookedMethod(MethodHookParam param) {
-                                  try {
-                                      View root = (View) param.thisObject;
-                                      XposedBridge.log(TAG + ": " + name + " onFinishInflate");
-                                      patchTree(root, 0);
-                                  } catch (Throwable t) {
-                                      XposedBridge.log(TAG + ": tree error " + t);
+                                  flashlightController = param.thisObject;
+                                  XposedBridge.log(TAG + ": captured " + name);
+                              }
+                          });
+                          XposedBridge.hookAllMethods(clazz, "setFlashlight", new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  if (param.args.length > 0) {
+                                      XposedBridge.log(TAG + ": setFlashlight(" + param.args[0] + ")");
                                   }
                               }
                           });
-                          XposedBridge.log(TAG + ": hooked " + name);
+                          XposedBridge.log(TAG + ": hooked controller " + name);
                       } catch (Throwable ignored) {}
                   }
               }
 
-              private static void sendLongTouch(View v, View.OnTouchListener orig,
-                                                 float x, float y) {
-                  try {
-                      long now = SystemClock.uptimeMillis();
-                      MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-                      MotionEvent up = MotionEvent.obtain(now, now + 700, MotionEvent.ACTION_UP, x, y, 0);
-                      orig.onTouch(v, down);
-                      orig.onTouch(v, up);
-                      down.recycle();
-                      up.recycle();
-                  } catch (Throwable t) {
-                      XposedBridge.log(TAG + ": sendLongTouch error " + t);
+              private void hookViewListeners() {
+                  XposedHelpers.findAndHookMethod(View.class, "setOnLongClickListener",
+                          View.OnLongClickListener.class, new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              View v = (View) param.thisObject;
+                              if (!isCandidate(v)) return;
+                              final View.OnLongClickListener orig =
+                                      (View.OnLongClickListener) param.args[0];
+                              XposedBridge.log(TAG + ": longClick listener on " + desc(v));
+                              if (orig == null) return;
+                              installClick(v, new Runnable() {
+                                  @Override public void run() {
+                                      orig.onLongClick(v);
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              XposedBridge.log(TAG + ": longClick err " + t);
+                          }
+                      }
+                  });
+
+                  XposedHelpers.findAndHookMethod(View.class, "setOnTouchListener",
+                          View.OnTouchListener.class, new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          if (PATCHING.get()) return;
+                          try {
+                              View v = (View) param.thisObject;
+                              if (!isCandidate(v)) return;
+                              final View.OnTouchListener orig =
+                                      (View.OnTouchListener) param.args[0];
+                              XposedBridge.log(TAG + ": touch listener on " + desc(v));
+                              installClick(v, new Runnable() {
+                                  @Override public void run() {
+                                      if (!v.performLongClick() && orig != null) {
+                                          long now = SystemClock.uptimeMillis();
+                                          MotionEvent d = MotionEvent.obtain(now, now,
+                                                  MotionEvent.ACTION_DOWN, 0, 0, 0);
+                                          MotionEvent u = MotionEvent.obtain(now, now + 600,
+                                                  MotionEvent.ACTION_UP, 0, 0, 0);
+                                          orig.onTouch(v, d);
+                                          orig.onTouch(v, u);
+                                          d.recycle();
+                                          u.recycle();
+                                      }
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              XposedBridge.log(TAG + ": touch err " + t);
+                          }
+                      }
+                  });
+              }
+
+              private void hookKeyguardBottom(XC_LoadPackage.LoadPackageParam lpparam) {
+                  String[] names = {
+                          "com.android.systemui.statusbar.phone.KeyguardBottomAreaView",
+                          "com.android.systemui.statusbar.phone.MiuiKeyguardBottomAreaView",
+                          "com.android.systemui.keyguard.ui.view.KeyguardQuickAffordanceView",
+                          "com.android.systemui.statusbar.phone.KeyguardLeftShortcutController",
+                          "com.android.systemui.statusbar.phone.MiuiKeyguardLeftShortcutController"
+                  };
+                  for (String name : names) {
+                      try {
+                          Class<?> clazz = XposedHelpers.findClass(name, lpparam.classLoader);
+                          XposedBridge.hookAllMethods(clazz, "onAttachedToWindow", new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  if (param.thisObject instanceof View) {
+                                      scanAndPatch((View) param.thisObject, 0);
+                                  }
+                              }
+                          });
+                          XposedBridge.hookAllMethods(clazz, "onFinishInflate", new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  if (param.thisObject instanceof View) {
+                                      scanAndPatch((View) param.thisObject, 0);
+                                  }
+                              }
+                          });
+                          XposedBridge.log(TAG + ": hooked class " + name);
+                      } catch (Throwable ignored) {}
                   }
               }
 
-              private static void patchTree(View v, int depth) {
-                  if (v == null || depth > 6) return;
-                  if (isFlashlightView(v)) {
-                      XposedBridge.log(TAG + ": found flashlight view in tree " + desc(v));
-                      final View fv = v;
-                      SKIP_TOUCH_HOOK.set(true);
-                      try {
-                          fv.setOnTouchListener(new View.OnTouchListener() {
-                              private long downTime;
-                              @Override
-                              public boolean onTouch(View view, MotionEvent event) {
-                                  if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                                      downTime = SystemClock.uptimeMillis();
-                                      return true;
-                                  }
-                                  if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                                      if (SystemClock.uptimeMillis() - downTime < 600) {
-                                          XposedBridge.log(TAG + ": tree click -> toggle");
-                                          boolean ok = fv.performLongClick();
-                                          if (!ok) fv.performClick();
-                                      }
-                                      return true;
+              private void scanAndPatch(View root, int depth) {
+                  if (root == null || depth > 8) return;
+                  if (isCandidate(root)) {
+                      XposedBridge.log(TAG + ": candidate in tree " + desc(root));
+                      installClick(root, new Runnable() {
+                          @Override public void run() {
+                              toggleTorch(root);
+                          }
+                      });
+                  }
+                  if (root instanceof ViewGroup) {
+                      ViewGroup g = (ViewGroup) root;
+                      for (int i = 0; i < g.getChildCount(); i++) {
+                          scanAndPatch(g.getChildAt(i), depth + 1);
+                      }
+                  }
+              }
+
+              private void installClick(final View v, final Runnable action) {
+                  PATCHING.set(true);
+                  try {
+                      v.setOnTouchListener(new View.OnTouchListener() {
+                          private long downTime;
+                          private float downX, downY;
+
+                          @Override
+                          public boolean onTouch(View view, MotionEvent event) {
+                              int a = event.getActionMasked();
+                              if (a == MotionEvent.ACTION_DOWN) {
+                                  downTime = SystemClock.uptimeMillis();
+                                  downX = event.getX();
+                                  downY = event.getY();
+                                  return true;
+                              }
+                              if (a == MotionEvent.ACTION_UP) {
+                                  long dur = SystemClock.uptimeMillis() - downTime;
+                                  float dx = Math.abs(event.getX() - downX);
+                                  float dy = Math.abs(event.getY() - downY);
+                                  if (dur < 600 && dx < 50 && dy < 50) {
+                                      XposedBridge.log(TAG + ": click detected on " + desc(v));
+                                      action.run();
                                   }
                                   return true;
                               }
-                          });
-                          fv.setClickable(true);
-                      } finally {
-                          SKIP_TOUCH_HOOK.set(false);
-                      }
-                  }
-                  if (v instanceof ViewGroup) {
-                      ViewGroup g = (ViewGroup) v;
-                      for (int i = 0; i < g.getChildCount(); i++) {
-                          patchTree(g.getChildAt(i), depth + 1);
-                      }
+                              return true;
+                          }
+                      });
+                      v.setClickable(true);
+                  } finally {
+                      PATCHING.set(false);
                   }
               }
 
-              private static boolean isFlashlightView(View v) {
+              private void toggleTorch(View v) {
+                  // 优先用 SystemUI 自带 FlashlightController
+                  if (flashlightController != null) {
+                      try {
+                          boolean current = torchState;
+                          try {
+                              Object r = XposedHelpers.callMethod(flashlightController, "isFlashlightEnabled");
+                              if (r instanceof Boolean) current = (Boolean) r;
+                          } catch (Throwable ignored) {}
+                          XposedHelpers.callMethod(flashlightController, "setFlashlight", !current);
+                          torchState = !current;
+                          XposedBridge.log(TAG + ": toggled via controller -> " + torchState);
+                          return;
+                      } catch (Throwable t) {
+                          XposedBridge.log(TAG + ": controller toggle err " + t);
+                      }
+                  }
+                  // 兜底直接 CameraManager
+                  try {
+                      CameraManager cm = (CameraManager) v.getContext()
+                              .getSystemService(Context.CAMERA_SERVICE);
+                      if (cm == null) return;
+                      for (String id : cm.getCameraIdList()) {
+                          CameraCharacteristics c = cm.getCameraCharacteristics(id);
+                          Boolean has = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                          if (has != null && has) {
+                              torchState = !torchState;
+                              cm.setTorchMode(id, torchState);
+                              XposedBridge.log(TAG + ": toggled via CameraManager -> " + torchState);
+                              return;
+                          }
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log(TAG + ": camera toggle err " + t);
+                  }
+              }
+
+              private static boolean isCandidate(View v) {
                   try {
                       if (v == null) return false;
-
                       String cls = v.getClass().getName().toLowerCase();
                       if (cls.contains("flashlight") || cls.contains("torch")) return true;
 
@@ -308,15 +355,36 @@ jobs:
                       if (id != View.NO_ID) {
                           String name = v.getResources().getResourceEntryName(id);
                           if (name != null) {
-                              String lower = name.toLowerCase();
-                              if (lower.contains("flashlight")
-                                      || lower.contains("torch")
-                                      || lower.contains("flash_button")
-                                      || lower.endsWith("_flash")
-                                      || lower.equals("flash")) {
+                              String l = name.toLowerCase();
+                              if (l.contains("flashlight") || l.contains("torch")
+                                      || l.contains("flash") || l.contains("手电")) {
+                                  return true;
+                              }
+                              // 兼容小米通用左快捷按钮 id
+                              if ((l.contains("keyguard") || l.contains("left"))
+                                      && (l.contains("shortcut") || l.contains("button")
+                                      || l.contains("affordance") || l.contains("icon"))) {
                                   return true;
                               }
                           }
+                      }
+
+                      // 看父容器是不是锁屏底部/左侧快捷
+                      android.view.ViewParent p = v.getParent();
+                      int up = 0;
+                      while (p != null && up < 4) {
+                          String pn = p.getClass().getName().toLowerCase();
+                          if (pn.contains("keyguardbottomarea")
+                                  || pn.contains("keyguardleftshortcut")
+                                  || pn.contains("quickaffordance")
+                                  || pn.contains("miuikeyguard")) {
+                              if (v instanceof android.widget.ImageView
+                                      || v instanceof android.widget.TextView) {
+                                  return true;
+                              }
+                          }
+                          p = p.getParent();
+                          up++;
                       }
                   } catch (Throwable ignored) {}
                   return false;
