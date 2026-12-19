@@ -57,8 +57,8 @@ jobs:
                   applicationId "com.example.torchclick"
                   minSdk 24
                   targetSdk 34
-                  versionCode 13
-                  versionName "1.8.2"
+                  versionCode 14
+                  versionName "2.0"
               }
           }
 
@@ -70,7 +70,7 @@ jobs:
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.VIBRATE" />
-              <application android:label="TorchClick">
+              <application android:label="单击手电筒">
                   <meta-data android:name="xposedmodule" android:value="true" />
                   <meta-data android:name="xposeddescription"
                       android:value="锁屏手电筒按钮改为苹果式短按开关" />
@@ -123,8 +123,8 @@ jobs:
 
               private static final String TAG = "TorchClick";
 
-              // 0.3 秒 ~ 5 秒之间松手触发
-              private static final long MIN_PRESS_MS = 300L;
+              // 0.2 秒 ~ 5 秒之间松手触发
+              private static final long MIN_PRESS_MS = 200L;
               private static final long MAX_PRESS_MS = 5000L;
               private static final float MAX_MOVE_PX = 50f;
 
