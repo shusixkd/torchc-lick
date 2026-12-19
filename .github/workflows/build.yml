@@ -1,1 +1,173 @@
+name: Build TorchClick APK
 
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.5
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/example/torchclick
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/values
+
+          cat << 'EOF' > settings.gradle
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies { classpath 'com.android.tools.build:gradle:8.1.0' }
+          }
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://api.xposed.info/' }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins { id 'com.android.application' }
+
+          android {
+              namespace 'com.example.torchclick'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.torchclick"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+          }
+
+          dependencies {
+              compileOnly 'de.robv.android.xposed:api:82'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="TorchClick">
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription"
+                      android:value="锁屏手电筒按钮改为单击开关" />
+                  <meta-data android:name="xposedminversion" android:value="93" />
+                  <meta-data android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/arrays.xml
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.android.systemui</item>
+              </string-array>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/assets/xposed_init
+          com.example.torchclick.MainHook
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/torchclick/MainHook.java
+          package com.example.torchclick;
+
+          import android.view.View;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public class MainHook implements IXposedHookLoadPackage {
+
+              private static final String TAG = "TorchClick";
+
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+                  if (!"com.android.systemui".equals(lpparam.packageName)) return;
+
+                  XposedBridge.log(TAG + ": loaded into SystemUI");
+
+                  XposedHelpers.findAndHookMethod(
+                          View.class, "setOnLongClickListener",
+                          View.OnLongClickListener.class,
+                          new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  View v = (View) param.thisObject;
+                                  if (!isFlashlightButton(v)) return;
+
+                                  final View.OnLongClickListener orig =
+                                          (View.OnLongClickListener) param.args[0];
+                                  if (orig == null) return;
+
+                                  XposedBridge.log(TAG + ": flashlight button found, id="
+                                          + safeIdName(v));
+
+                                  v.setOnClickListener(new View.OnClickListener() {
+                                      @Override
+                                      public void onClick(View view) {
+                                          XposedBridge.log(TAG + ": click -> toggle torch");
+                                          orig.onLongClick(view);
+                                      }
+                                  });
+                              }
+                          });
+              }
+
+              private static boolean isFlashlightButton(View v) {
+                  try {
+                      int id = v.getId();
+                      if (id == View.NO_ID) return false;
+                      String name = v.getResources().getResourceEntryName(id);
+                      if (name == null) return false;
+                      String lower = name.toLowerCase();
+                      return lower.contains("flashlight") || lower.contains("torch");
+                  } catch (Throwable t) {
+                      return false;
+                  }
+              }
+
+              private static String safeIdName(View v) {
+                  try {
+                      return v.getResources().getResourceEntryName(v.getId());
+                  } catch (Throwable t) {
+                      return "?";
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TorchClick-apk
+          path: app/build/outputs/apk/debug/*.apk
