@@ -57,8 +57,8 @@ jobs:
                   applicationId "com.example.torchclick"
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName "1.4"
+                  versionCode 6
+                  versionName "1.5"
               }
           }
 
@@ -116,9 +116,9 @@ jobs:
 
               private static final String TAG = "TorchClick";
 
-              // 苹果式短按参数：少于 300ms 视为误触忽略；300~800ms 触发；超过 800ms 取消
+              // 0.3 秒 ~ 2 秒之间松手触发
               private static final long MIN_PRESS_MS = 300L;
-              private static final long MAX_PRESS_MS = 800L;
+              private static final long MAX_PRESS_MS = 2000L;
               private static final float MAX_MOVE_PX = 50f;
 
               private static Object flashlightController = null;
