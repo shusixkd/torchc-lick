@@ -57,8 +57,8 @@ jobs:
                   applicationId "com.example.torchclick"
                   minSdk 24
                   targetSdk 34
-                  versionCode 8
-                  versionName "1.7"
+                  versionCode 9
+                  versionName "1.8"
               }
           }
 
@@ -357,7 +357,7 @@ jobs:
 
                                   if (dur >= MIN_PRESS_MS && dur <= MAX_PRESS_MS
                                           && dx < MAX_MOVE_PX && dy < MAX_MOVE_PX) {
-                                      vibrateMax(view);
+                                      vibrateOnceMax(view);
                                       XposedBridge.log(TAG + ": apple-style short press on " + desc(view));
                                       action.run();
                                   } else {
@@ -379,8 +379,9 @@ jobs:
                   }
               }
 
-              private static void vibrateMax(View v) {
+              private static void vibrateOnceMax(View v) {
                   boolean vibrated = false;
+                  final long durationMs = 120L;
                   try {
                       Context ctx = v.getContext();
                       Vibrator vibrator = null;
@@ -397,31 +398,22 @@ jobs:
                           if (Build.VERSION.SDK_INT >= 31) {
                               VibrationEffect effect;
                               if (vibrator.hasAmplitudeControl()) {
-                                  // 100ms 最大 + 停 50ms + 150ms 最大，强震动双脉冲
-                                  effect = VibrationEffect.createWaveform(
-                                          new long[]{100, 50, 150},
-                                          new int[]{255, 0, 255},
-                                          -1);
+                                  effect = VibrationEffect.createOneShot(durationMs, 255);
                               } else {
-                                  effect = VibrationEffect.createWaveform(
-                                          new long[]{100, 50, 150}, -1);
+                                  effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE);
                               }
                               VibrationAttributes attrs = new VibrationAttributes.Builder()
                                       .setUsage(VibrationAttributes.USAGE_ALARM)
                                       .build();
                               vibrator.vibrate(effect, attrs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": vibrated API31+ USAGE_ALARM max");
+                              XposedBridge.log(TAG + ": single vibrate API31+ 120ms max");
                           } else if (Build.VERSION.SDK_INT >= 26) {
                               VibrationEffect effect;
                               if (vibrator.hasAmplitudeControl()) {
-                                  effect = VibrationEffect.createWaveform(
-                                          new long[]{100, 50, 150},
-                                          new int[]{255, 0, 255},
-                                          -1);
+                                  effect = VibrationEffect.createOneShot(durationMs, 255);
                               } else {
-                                  effect = VibrationEffect.createWaveform(
-                                          new long[]{100, 50, 150}, -1);
+                                  effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE);
                               }
                               AudioAttributes attrs = new AudioAttributes.Builder()
                                       .setUsage(AudioAttributes.USAGE_ALARM)
@@ -429,11 +421,11 @@ jobs:
                                       .build();
                               vibrator.vibrate(effect, attrs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": vibrated API26+ USAGE_ALARM max");
+                              XposedBridge.log(TAG + ": single vibrate API26+ 120ms max");
                           } else {
-                              vibrator.vibrate(new long[]{100, 50, 150}, -1);
+                              vibrator.vibrate(durationMs);
                               vibrated = true;
-                              XposedBridge.log(TAG + ": vibrated legacy max");
+                              XposedBridge.log(TAG + ": single vibrate legacy 120ms");
                           }
                       }
                   } catch (Throwable t) {
@@ -442,7 +434,6 @@ jobs:
 
                   if (!vibrated) {
                       try {
-                          // 3 = FLAG_IGNORE_VIEW_SETTING(1) | FLAG_IGNORE_GLOBAL_SETTING(2)
                           v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, 3);
                           XposedBridge.log(TAG + ": vibrated fallback haptic");
                       } catch (Throwable t) {
